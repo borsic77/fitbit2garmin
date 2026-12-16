@@ -197,12 +197,14 @@ def main():
     args = parser.parse_args()
 
     # 1. Fetch Data from Fitbit
+    fetch_failed = False
     try:
         if args.weight:
             asyncio.run(fetch_fitbit_weight())
         if args.activity:
             asyncio.run(fetch_fitbit_activities())
     except Exception as e:
+        fetch_failed = True
         log(f"Error fetching Fitbit data: {e}")
         log("Proceeding to upload phase with existing files...")
 
@@ -210,6 +212,15 @@ def main():
     # Only login if we have something to upload or just downloaded something
     if not (args.weight or args.activity):
         log("Nothing to sync. Use --weight or --activity.")
+        return
+
+    has_weight_files = args.weight and bool(glob.glob(str(DATA_DIR / "weight.*.csv")))
+    has_activity_files = args.activity and bool(glob.glob(str(ACTIVITY_DIR / "*.tcx")))
+    if not (has_weight_files or has_activity_files):
+        log("No local data files found to upload. Skipping Garmin login.")
+        cleanup_old_files()
+        if fetch_failed:
+            sys.exit(1)
         return
 
     email = os.getenv("GARMIN_EMAIL")

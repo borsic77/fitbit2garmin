@@ -20,10 +20,13 @@ def run_aiohttp_fitbit_api_call(
     name: str,
     auth_file_path: pathlib.Path,
     func: Callable[..., Coroutine[Any, Any, Any]],
+    max_retries: int = 5,
 ):
     @functools.wraps(func)
     async def wrapper(*args, **kwargs):
-        async with aiohttp.ClientSession(raise_for_status=True) as session:
+        timeout = aiohttp.ClientTimeout(total=60)
+        async with aiohttp.ClientSession(raise_for_status=True, timeout=timeout) as session:
+            attempt = 0
             while True:
                 try:
                     logging.debug(f"{name}: Authorizing request.")
@@ -41,10 +44,34 @@ def run_aiohttp_fitbit_api_call(
                     logging.debug(f"{name}: Sending request.")
                     result = await func(session, bearer_token, *args, **kwargs)
                 except aiohttp.ClientResponseError as err:
-                    logging.error(f"{name}: Request failed: {err}")
+                    if 400 <= err.status < 500 and err.status != 429:
+                        logging.error(f"{name}: Non-retryable HTTP {err.status} error: {err}")
+                        raise
+                    attempt += 1
+                    if attempt >= max_retries:
+                        logging.error(
+                            f"{name}: Request failed after {attempt} attempts: {err}"
+                        )
+                        raise
+                    retry_after = None
+                    if err.status == 429 and err.headers:
+                        raw_retry_after = err.headers.get("Retry-After")
+                        if raw_retry_after and raw_retry_after.isdigit():
+                            retry_after = min(int(raw_retry_after), 60)
+                    delay = retry_after if retry_after is not None else min(2**attempt, 60)
+                    logging.error(f"{name}: Request failed: {err}. Retrying in {delay}s...")
+                    await asyncio.sleep(delay)
                     continue
                 except asyncio.TimeoutError:
-                    logging.error(f"{name}: Request timed out.")
+                    attempt += 1
+                    if attempt >= max_retries:
+                        logging.error(
+                            f"{name}: Request timed out after {attempt} attempts."
+                        )
+                        raise
+                    delay = min(2**attempt, 60)
+                    logging.error(f"{name}: Request timed out. Retrying in {delay}s...")
+                    await asyncio.sleep(delay)
                     continue
                 logging.debug(f"{name}: Done.")
                 return result
